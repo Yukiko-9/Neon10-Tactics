@@ -1,0 +1,33 @@
+{
+  "stage_name": "main_05-07",
+  "minimum_required": "v6.0.0",
+  "doc": {
+    "title": "5-7 全自有零借人 (星霓 Tactics v3 全员1X部署+德克萨斯先手)",
+    "details": "基于 57v2b 视觉复盘改良：1) 德克萨斯[1,5]先手(13费)提前落子并回费；2) 全部8名干员在1X速下部署完毕后再开SpeedUp，杜绝2X速漏拖干员；3) 蕾缪安[2,4]移至第5位并由末药[2,6]Up+絮雨[3,3]Left双奶覆盖。"
+  },
+  "opers": [
+    { "name": "德克萨斯", "skill_usage": 1 },
+    { "name": "羽毛笔", "skill_usage": 0 },
+    { "name": "棘刺", "skill_usage": 1 },
+    { "name": "末药", "skill_usage": 1 },
+    { "name": "蕾缪安", "skill_usage": 1 },
+    { "name": "白金", "skill_usage": 0 },
+    { "name": "电弧", "skill_usage": 1 },
+    { "name": "絮雨", "skill_usage": 1 }
+  ],
+  "groups": [],
+  "actions": [
+    { "type": "Deploy", "name": "德克萨斯", "location": [1, 5], "direction": "Right" },
+    { "type": "Deploy", "name": "羽毛笔", "location": [2, 2], "direction": "Right" },
+    { "type": "Deploy", "name": "棘刺", "location": [1, 2], "direction": "Right" },
+    { "type": "Deploy", "name": "末药", "location": [2, 6], "direction": "Up" },
+    { "type": "Deploy", "name": "蕾缪安", "location": [2, 4], "direction": "Right" },
+    { "type": "Deploy", "name": "白金", "location": [3, 1], "direction": "Right" },
+    { "type": "Deploy", "name": "电弧", "location": [1, 1], "direction": "Right" },
+    { "type": "Deploy", "name": "絮雨", "location": [3, 3], "direction": "Left" },
+    { "type": "SpeedUp" },
+    { "type": "SkillDaemon" }
+  ],
+  "version": 3,
+  "difficulty": 1
+}

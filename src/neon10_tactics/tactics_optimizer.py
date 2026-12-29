@@ -1,0 +1,524 @@
+from __future__ import annotations
+
+import json
+import math
+import random
+from collections import Counter
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from .data_loader import (
+    DEFAULT_FROST_AURA_RADIUS,
+    GameDataRepository,
+    OperatorStats,
+    StageData,
+    rotate_range,
+)
+from .path_timeline import SpawnEvent, flatten_spawn_events, get_frost_aura_zones
+from .risk_analyzer import PreflightReport, analyze_copilot, run_static_checks
+from .sim_engine import SimResult, run_simulation
+
+DIRECTIONS = ("Right", "Left", "Up", "Down")
+
+
+@dataclass
+class CandidateResult:
+    rank_label: str
+    copilot: dict[str, Any]
+    normal: SimResult
+    pessimistic: SimResult | None = None
+    report: PreflightReport | None = None
+    static_errors: int = 0
+    static_warns: int = 0
+
+    @property
+    def dual_pass(self) -> bool:
+        return bool(self.normal.passed and self.pessimistic and self.pessimistic.passed)
+
+    @property
+    def safety_score(self) -> int:
+        return self.report.safety_score if self.report else 0
+
+
+def _score_tile_traffic(
+    stage: StageData, events: list[SpawnEvent]
+) -> tuple[Counter[tuple[int, int]], Counter[tuple[int, int]], list[tuple[int, int]]]:
+    """Count ground & air traffic passing near each tile and find blue box exits."""
+    ground_traffic: Counter[tuple[int, int]] = Counter()
+    air_traffic: Counter[tuple[int, int]] = Counter()
+    blue_boxes: list[tuple[int, int]] = []
+
+    for (x, y), t in stage.tiles.items():
+        if t.tile_key == "tile_end":
+            blue_boxes.append((x, y))
+
+    for ev in events:
+        if not ev.waypoints:
+            continue
+        sampled: set[tuple[int, int]] = set()
+        total_t = ev.total_travel_time
+        step = 0.5
+        cur = 0.0
+        while cur <= total_t:
+            pos = ev.position_at(ev.spawn_time + cur)
+            if pos:
+                sampled.add((round(pos[0]), round(pos[1])))
+            cur += step
+        if ev.enemy.is_fly:
+            for tile in sampled:
+                air_traffic[tile] += 1
+        else:
+            for tile in sampled:
+                ground_traffic[tile] += 1
+
+    return ground_traffic, air_traffic, blue_boxes
+
+
+def _best_direction_for_op(
+    st: OperatorStats,
+    tx: int,
+    ty: int,
+    stage: StageData,
+    ground_traffic: Counter[tuple[int, int]],
+    air_traffic: Counter[tuple[int, int]],
+    ally_positions: list[tuple[int, int, OperatorStats]],
+    needs_air: bool,
+) -> str:
+    best_dir = "Right"
+    best_score = -1e9
+    for d in DIRECTIONS:
+        rot = rotate_range(st.range_offsets, d)
+        tiles = {(tx + dx, ty + dy) for dx, dy in rot}
+        score = 0.0
+        if st.is_medic:
+            for ax, ay, ast in ally_positions:
+                if (ax, ay) in tiles and not ast.is_unhealable:
+                    score += 120.0 if ast.position == "RANGED" else 90.0
+            # Small bonus for also covering future adjacent buildable tiles
+            for rx, ry in tiles:
+                tl = stage.get_tile(rx, ry)
+                if tl and tl.buildable_type in ("MELEE", "RANGED", "ALL"):
+                    score += 3.0
+        else:
+            for rx, ry in tiles:
+                score += ground_traffic.get((rx, ry), 0) * 1.0
+                if st.can_hit_air and needs_air:
+                    score += air_traffic.get((rx, ry), 0) * 2.2
+            # Forward-facing tile weight
+            if st.position == "MELEE":
+                score += ground_traffic.get((tx, ty), 0) * 0.5
+        if score > best_score:
+            best_score = score
+            best_dir = d
+    return best_dir
+
+
+def _build_copilot_dict(
+    stage_name: str,
+    title: str,
+    placements: list[tuple[str, int, int, str, int]],
+    jammer_loc: tuple[int, int] | None = None,
+) -> dict[str, Any]:
+    """Build a legal MaaCore v6.0.0 Copilot JSON dict (omitting `skill` field)."""
+    opers: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    actions: list[dict[str, Any]] = []
+    for name, x, y, direction, skill_usage in placements:
+        if name not in seen:
+            seen.add(name)
+            opers.append({"name": name, "skill_usage": skill_usage})
+        actions.append(
+            {
+                "type": "Deploy",
+                "name": name,
+                "location": [x, y],
+                "direction": direction,
+            }
+        )
+    actions.append({"type": "SpeedUp"})
+    actions.append({"type": "SkillDaemon"})
+    if jammer_loc is not None:
+        actions.append(
+            {
+                "type": "Deploy",
+                "name": "干扰装置",
+                "location": [jammer_loc[0], jammer_loc[1]],
+                "direction": "Up",
+            }
+        )
+    return {
+        "minimum_required": "v6.0.0",
+        "stage_name": stage_name,
+        "doc": {
+            "title": title,
+            "details": "Generated by Neon10-Tactics v0.3 offline optimizer (Yukiko-9 x Neon-10). skill field omitted intentionally.",
+        },
+        "opers": opers,
+        "actions": actions,
+    }
+
+
+def _mutate_seed_copilot(
+    seed: dict[str, Any],
+    stage: StageData,
+    rng: random.Random,
+    melee_pool: list[tuple[int, int]],
+    ranged_pool: list[tuple[int, int]],
+    box: dict[str, dict[str, Any]],
+    repo: GameDataRepository,
+) -> list[dict[str, Any]]:
+    """Create local neighborhood mutations around a seed copilot (swap order, tile shift, direction)."""
+    variants: list[dict[str, Any]] = [seed]
+    base_deploys: list[tuple[str, int, int, str, int]] = []
+    su_map = {str(o["name"]): int(o.get("skill_usage", 1)) for o in seed.get("opers", [])}
+    for act in seed.get("actions", []):
+        if act.get("type") == "Deploy" and act.get("name") not in ("干扰装置", "桑特拉", "机械辅助装置"):
+            name = str(act["name"])
+            loc = act.get("location", [0, 0])
+            base_deploys.append((name, int(loc[0]), int(loc[1]), str(act.get("direction", "Right")), su_map.get(name, 1)))
+    if not base_deploys:
+        return variants
+
+    for i in range(40):
+        cand = list(base_deploys)
+        mode = rng.choice(["dir", "order", "move", "move_and_dir"])
+        idx = rng.randrange(len(cand))
+        name, x, y, d, su = cand[idx]
+        try:
+            st = repo.get_operator_stats(name, box.get(name))
+        except KeyError:
+            continue
+        if mode in ("dir", "move_and_dir"):
+            d = rng.choice(DIRECTIONS)
+        if mode in ("move", "move_and_dir"):
+            pool = melee_pool if st.position == "MELEE" else ranged_pool
+            used = {(c[1], c[2]) for j, c in enumerate(cand) if j != idx}
+            avail = [p for p in pool if p not in used]
+            if avail:
+                x, y = rng.choice(avail[:10])
+        cand[idx] = (name, x, y, d, su)
+        if mode == "order" and len(cand) >= 3:
+            # Keep vanguard first when possible, shuffle mid/late order
+            i1 = rng.randrange(1, len(cand))
+            i2 = rng.randrange(1, len(cand))
+            cand[i1], cand[i2] = cand[i2], cand[i1]
+        variants.append(
+            _build_copilot_dict(
+                stage.stage_name,
+                f"{stage.stage_name} Tactics-SeedMut#{i+1}",
+                cand,
+            )
+        )
+    return variants
+
+
+def _pick_default_squads(
+    box: dict[str, dict[str, Any]], limit: int, has_air: bool, has_faust: bool = False
+) -> list[list[str]]:
+    """Build curated owned-operator squad templates ordered roughly by deployment priority."""
+    available = set(box.keys())
+
+    def _keep(names: list[str]) -> list[str]:
+        return [n for n in names if n in available][:limit]
+
+    squads: list[list[str]] = []
+    if has_faust:
+        squads.append(_keep(["桃金娘", "德克萨斯", "羽毛笔", "蕾缪安", "电弧", "末药", "絮雨", "白金", "棘刺"]))
+        squads.append(_keep(["桃金娘", "德克萨斯", "羽毛笔", "蕾缪安", "电弧", "末药", "絮雨", "嘉维尔", "棘刺"]))
+    elif has_air:
+        squads.append(_keep(["羽毛笔", "德克萨斯", "棘刺", "白金", "蕾缪安", "电弧", "末药", "絮雨"]))
+        squads.append(_keep(["德克萨斯", "羽毛笔", "棘刺", "白金", "蕾缪安", "电弧", "末药", "絮雨"]))
+        squads.append(_keep(["德克萨斯", "棘刺", "羽毛笔", "蕾缪安", "白金", "末药", "电弧", "絮雨"]))
+        squads.append(_keep(["德克萨斯", "棘刺", "白金", "末药", "蕾缪安", "羽毛笔", "电弧", "缄默德克萨斯"]))
+    else:
+        squads.append(_keep(["德克萨斯", "羽毛笔", "棘刺", "蕾缪安", "白金", "末药", "电弧", "絮雨"]))
+        squads.append(_keep(["德克萨斯", "棘刺", "羽毛笔", "白金", "末药", "蕾缪安", "电弧", "缄默德克萨斯"]))
+        squads.append(_keep(["德克萨斯", "棘刺", "蕾缪安", "羽毛笔", "末药", "电弧", "白金", "絮雨"]))
+        squads.append(_keep(["德克萨斯", "棘刺", "泡普卡", "蕾缪安", "末药", "羽毛笔", "白金", "电弧"]))
+    return [s for s in squads if s]
+
+
+def _frost_penalty(x: int, y: int, frost_zones: list[tuple[float, float, float, float]]) -> float:
+    for fx, fy, _, _ in frost_zones:
+        if math.hypot(x - fx, y - fy) <= DEFAULT_FROST_AURA_RADIUS:
+            return 1.0
+    return 0.0
+
+
+def optimize_stage(
+    stage_name: str,
+    box: dict[str, dict[str, Any]],
+    repo: GameDataRepository,
+    num_candidates: int = 180,
+    seed: int = 10,
+    seed_copilot: dict[str, Any] | None = None,
+    top_k_pess: int = 15,
+) -> tuple[CandidateResult, list[CandidateResult], str]:
+    rng = random.Random(seed)
+    stage = repo.load_stage(stage_name)
+    events = flatten_spawn_events(stage, repo)
+    frost_zones = get_frost_aura_zones(events, until_time=120.0)
+    has_air = any(e.enemy.is_fly for e in events)
+    has_faust = any(e.enemy.is_faust for e in events)
+    ground_traffic, air_traffic, blue_boxes = _score_tile_traffic(stage, events)
+
+    def _dist_to_blue(pos: tuple[int, int]) -> float:
+        if not blue_boxes:
+            return 0.0
+        return min(math.hypot(pos[0] - bx, pos[1] - by) for bx, by in blue_boxes)
+
+    # Rank legal melee & ranged tiles
+    melee_tiles = [
+        (x, y)
+        for (x, y), t in stage.tiles.items()
+        if t.buildable_type in ("MELEE", "ALL")
+    ]
+    melee_tiles.sort(
+        key=lambda p: (
+            -ground_traffic.get(p, 0),
+            _frost_penalty(p[0], p[1], frost_zones),
+            _dist_to_blue(p),
+        )
+    )
+
+    ranged_tiles = [
+        (x, y)
+        for (x, y), t in stage.tiles.items()
+        if t.buildable_type in ("RANGED", "ALL")
+    ]
+
+    def _ranged_score(p: tuple[int, int]) -> float:
+        px, py = p
+        cov = 0.0
+        for dx in range(-3, 4):
+            for dy in range(-2, 3):
+                cov += ground_traffic.get((px + dx, py + dy), 0) * 1.0
+                if has_air:
+                    cov += air_traffic.get((px + dx, py + dy), 0) * 2.0
+        frost_pen = _frost_penalty(px, py, frost_zones) * 400.0
+        blue_bonus = max(0.0, 6.0 - _dist_to_blue(p)) * 15.0
+        return cov + blue_bonus - frost_pen
+
+    ranged_tiles.sort(key=_ranged_score, reverse=True)
+
+    # Prepare operator stats cache
+    op_stats: dict[str, OperatorStats] = {}
+    for name in box:
+        try:
+            op_stats[name] = repo.get_operator_stats(name, box.get(name))
+        except KeyError:
+            pass
+
+    candidates: list[dict[str, Any]] = []
+    if seed_copilot is not None:
+        candidates.extend(
+            _mutate_seed_copilot(seed_copilot, stage, rng, melee_tiles, ranged_tiles, box, repo)
+        )
+
+    squads = _pick_default_squads(box, stage.character_limit, has_air, has_faust=has_faust)
+    top_melee = melee_tiles[: max(8, min(14, len(melee_tiles)))]
+    top_ranged = ranged_tiles[: max(10, min(18, len(ranged_tiles)))]
+
+    # Keep frost-free ranged tiles prioritized when building medics/DPS
+    safe_ranged = [p for p in ranged_tiles if _frost_penalty(p[0], p[1], frost_zones) == 0.0]
+    medic_pool = safe_ranged[:12] if safe_ranged else top_ranged
+
+    # Detect multi-lane ground layout (2 or 3 horizontal lanes by y clustering)
+    high_traffic_melee = [p for p in melee_tiles if ground_traffic.get(p, 0) > 0]
+    lane_pools: list[list[tuple[int, int]]] = []
+    if len(high_traffic_melee) >= 4:
+        ys = sorted({p[1] for p in high_traffic_melee})
+        if max(ys) - min(ys) >= 3:
+            # Split into up to 3 lanes around blue_box y coords if 3 distinct blue boxes, else 2~3 y bands
+            distinct_by = sorted({by for _, by in blue_boxes}) if blue_boxes else []
+            if len(distinct_by) >= 3:
+                centers = [distinct_by[0], distinct_by[len(distinct_by) // 2], distinct_by[-1]]
+                buckets: list[list[tuple[int, int]]] = [[] for _ in centers]
+                for p in high_traffic_melee:
+                    ci = min(range(len(centers)), key=lambda i: abs(p[1] - centers[i]))
+                    buckets[ci].append(p)
+                lane_pools = [b for b in buckets if b]
+            else:
+                mid_y = (max(ys) + min(ys)) // 2
+                up = [p for p in high_traffic_melee if p[1] <= mid_y]
+                lo = [p for p in high_traffic_melee if p[1] > mid_y]
+                if up and lo:
+                    lane_pools = [up, lo]
+
+    attempts = 0
+    while len(candidates) < num_candidates and attempts < num_candidates * 4:
+        attempts += 1
+        squad = list(rng.choice(squads))
+        used: set[tuple[int, int]] = set()
+        placements: list[tuple[str, int, int, str, int]] = []
+        placed_meta: list[tuple[int, int, OperatorStats]] = []
+        melee_placed = 0
+        lane_order = list(range(len(lane_pools)))
+        rng.shuffle(lane_order)
+
+        # Decide melee vs ranged placement slots
+        for idx, name in enumerate(squad):
+            st = op_stats.get(name)
+            if not st:
+                continue
+            if st.position == "MELEE":
+                if lane_pools and melee_placed < len(lane_order):
+                    lane_pool = lane_pools[lane_order[melee_placed]]
+                    avail = [p for p in lane_pool if p not in used]
+                else:
+                    avail = [p for p in top_melee if p not in used]
+                if not avail:
+                    avail = [p for p in top_melee if p not in used]
+                if not avail:
+                    avail = [p for p in melee_tiles if p not in used]
+                if not avail:
+                    continue
+                # Bias toward high-traffic chokepoints for early melee, random variety later
+                k_span = min(len(avail), 5 if melee_placed < 3 else 8)
+                tx, ty = rng.choice(avail[:k_span])
+                melee_placed += 1
+            else:
+                pool = medic_pool if st.is_medic else (safe_ranged[:12] if (has_air and len(safe_ranged) >= 6 and rng.random() < 0.7) else top_ranged)
+                avail = [p for p in pool if p not in used]
+                if not avail:
+                    avail = [p for p in ranged_tiles if p not in used]
+                if not avail:
+                    continue
+                tx, ty = rng.choice(avail[: min(len(avail), 10)])
+            used.add((tx, ty))
+            d = _best_direction_for_op(
+                st, tx, ty, stage, ground_traffic, air_traffic, placed_meta, has_air
+            )
+            # Small chance to explore secondary direction
+            if rng.random() < 0.18:
+                d = rng.choice(DIRECTIONS)
+            placements.append((name, tx, ty, d, 1))
+            placed_meta.append((tx, ty, st))
+
+        if len(placements) < min(4, len(squad)):
+            continue
+
+        # Smart deploy-order tweak: ensure last deployed op is well-covered by medic if possible
+        # (Try moving a medic one slot earlier if it wasn't)
+        jammer_loc: tuple[int, int] | None = None
+        if frost_zones and rng.random() < 0.25:
+            # Place jammer on a legal tile closest to first Frost zone after SkillDaemon
+            fx, fy, _, _ = frost_zones[0]
+            j_candidates = sorted(
+                [p for p in melee_tiles + ranged_tiles if p not in used],
+                key=lambda p: math.hypot(p[0] - fx, p[1] - fy),
+            )
+            if j_candidates:
+                jammer_loc = j_candidates[0]
+
+        candidates.append(
+            _build_copilot_dict(
+                stage_name,
+                f"{stage_name} Tactics-Opt#{len(candidates)+1}",
+                placements,
+                jammer_loc=jammer_loc,
+            )
+        )
+
+    # Phase 1: Static filter + fast normal simulation
+    scored: list[CandidateResult] = []
+    for cand in candidates:
+        findings = run_static_checks(stage, cand, box, repo)
+        errs = sum(1 for f in findings if f.severity == "ERROR")
+        warns = sum(1 for f in findings if f.severity == "WARN")
+        illegal_tile = any(f.code in ("OOB_TILE", "ILLEGAL_MELEE_TILE", "ILLEGAL_RANGED_TILE") for f in findings)
+        if illegal_tile:
+            continue
+        nsim = run_simulation(stage, cand, box, repo, mode="normal", dt=0.25)
+        scored.append(
+            CandidateResult(
+                rank_label=str(cand.get("doc", {}).get("title", "cand")),
+                copilot=cand,
+                normal=nsim,
+                static_errors=errs,
+                static_warns=warns,
+            )
+        )
+
+    scored.sort(
+        key=lambda r: (
+            1 if r.normal.passed else 0,
+            r.normal.life_point,
+            r.normal.kills,
+            -len(r.normal.deaths),
+            -r.static_errors,
+            -len(r.normal.frost_affected_ops),
+            r.normal.min_op_hp_ratio,
+            -r.normal.duration,
+        ),
+        reverse=True,
+    )
+
+    # Phase 2: Full PreflightReport (normal dt=0.2 + pessimistic dt=0.2) on Top-K
+    finalists: list[CandidateResult] = []
+    for r in scored[:top_k_pess]:
+        rep = analyze_copilot(stage_name, r.copilot, box, repo)
+        r.report = rep
+        r.normal = rep.normal_sim or r.normal
+        r.pessimistic = rep.pessimistic_sim
+        r.static_errors = sum(1 for f in rep.static_findings if f.severity == "ERROR")
+        r.static_warns = sum(1 for f in rep.static_findings if f.severity == "WARN")
+        finalists.append(r)
+
+    finalists.sort(
+        key=lambda r: (
+            1 if r.dual_pass else 0,
+            1 if r.normal.passed else 0,
+            1 if (r.pessimistic and r.pessimistic.passed) else 0,
+            r.safety_score,
+            r.pessimistic.kills if r.pessimistic else 0,
+            r.normal.kills,
+            r.pessimistic.min_op_hp_ratio if r.pessimistic else 0.0,
+            r.normal.min_op_hp_ratio,
+        ),
+        reverse=True,
+    )
+
+    best = finalists[0]
+    best.copilot["doc"]["title"] = f"{stage_name} Neon10-Tactics v0.3 最优解 (Score {best.safety_score})"
+    top5 = finalists[:5]
+
+    # Build Markdown report
+    lines = [
+        f"# Neon10-Tactics v0.3 离线自动寻优报告 · `{stage_name}`",
+        "",
+        f"- 评估候选数：`{len(scored)}` / `{len(candidates)}`（静态合法滤过）",
+        f"- Pessimistic 压测：`Top-{len(finalists)}`",
+        f"- 最佳方案：**`{best.copilot['doc']['title']}`**",
+        f"- 双压通过：**`{'YES (Normal+Pessimistic)' if best.dual_pass else ('Normal ONLY' if best.normal.passed else 'NO')}`**",
+        "",
+        "## Top-5 候选阵容排行榜",
+        "",
+        "| 排名 | 候选 | 安全分 | Normal | Pessimistic | 阵亡(N/P) | 最低血线(N/P) | 寒霜受击干员 | 静态ERR/WARN |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for i, r in enumerate(top5, 1):
+        n_txt = f"{'PASS' if r.normal.passed else 'FAIL'} {r.normal.kills}/{r.normal.total_enemies} ({r.normal.life_point}HP)"
+        p = r.pessimistic
+        p_txt = (
+            f"{'PASS' if p.passed else 'FAIL'} {p.kills}/{p.total_enemies} ({p.life_point}HP)"
+            if p
+            else "-"
+        )
+        d_txt = f"{len(r.normal.deaths)}/{len(p.deaths) if p else '-'}"
+        hp_txt = f"{int(r.normal.min_op_hp_ratio*100)}%/{int(p.min_op_hp_ratio*100) if p else '-'}%"
+        frost_txt = ",".join(r.normal.frost_affected_ops) or "无"
+        lines.append(
+            f"| #{i} | `{r.rank_label}` | **{r.safety_score}** | {n_txt} | {p_txt} | {d_txt} | {hp_txt} | {frost_txt} | {r.static_errors}/{r.static_warns} |"
+        )
+
+    lines.extend(["", "## 最优解部署顺序", ""])
+    for step_i, act in enumerate(best.copilot.get("actions", []), 1):
+        if act.get("type") == "Deploy":
+            lines.append(
+                f"{step_i}. `{act['name']}` → `[{act['location'][0]}, {act['location'][1]}]` 朝向 `{act['direction']}`"
+            )
+    if best.report:
+        lines.extend(["", best.report.to_markdown()])
+    return best, top5, "\n".join(lines)

@@ -1,0 +1,49 @@
+{
+  "minimum_required": "v6.0.0",
+  "stage_name": "main_05-10",
+  "doc": {
+    "title": "main_05-10 Neon10-Tactics v0.3 Final (Yukiko-9 砾专职挡紫箭 + 异德S3主力核爆 + 双路全封)",
+    "details": "Ultimate 10-op 3-star copilot (Yukiko-9 x Neon-10): Myrtle safe at [1,5]R, La Pluma [6,5]R cleaves lower swarm, Texas [4,2]R seals all 8 upper-lane enemies, Thorns [3,4]R holds mid choke under dual medics, Gravel (E0 LV1, 6 DP) dedicated to baiting Faust's 2000-ATK crit arrows, E2 LV90 Texas Alter (S3) liberated for pure burst DPS. Every Deploy specifies explicit costs + post_delay to guarantee zero skipped ops. skill field omitted intentionally."
+  },
+  "opers": [
+    { "name": "桃金娘", "skill_usage": 1 },
+    { "name": "羽毛笔", "skill_usage": 1 },
+    { "name": "末药", "skill_usage": 1 },
+    { "name": "絮雨", "skill_usage": 1 },
+    { "name": "蕾缪安", "skill_usage": 1 },
+    { "name": "电弧", "skill_usage": 1 },
+    { "name": "德克萨斯", "skill_usage": 1 },
+    { "name": "棘刺", "skill_usage": 1 },
+    { "name": "缄默德克萨斯", "skill_usage": 1 },
+    { "name": "砾", "skill_usage": 1 }
+  ],
+  "actions": [
+    { "type": "Deploy", "name": "桃金娘", "location": [1, 5], "direction": "Right", "costs": 10, "post_delay": 800 },
+    { "type": "Deploy", "name": "羽毛笔", "location": [6, 5], "direction": "Right", "costs": 22, "post_delay": 800 },
+    { "type": "Deploy", "name": "末药", "location": [3, 5], "direction": "Right", "costs": 18, "post_delay": 800 },
+    { "type": "Deploy", "name": "絮雨", "location": [4, 5], "direction": "Up", "costs": 20, "post_delay": 800 },
+    { "type": "Deploy", "name": "蕾缪安", "location": [5, 3], "direction": "Right", "costs": 22, "post_delay": 800 },
+    { "type": "Deploy", "name": "电弧", "location": [4, 3], "direction": "Right", "costs": 12, "post_delay": 800 },
+    { "type": "Deploy", "name": "德克萨斯", "location": [4, 2], "direction": "Right", "costs": 13, "post_delay": 800 },
+    { "type": "Deploy", "name": "棘刺", "location": [3, 4], "direction": "Right", "costs": 20, "post_delay": 800 },
+    { "type": "SpeedUp" },
+    { "type": "SkillDaemon" },
+    { "type": "Retreat", "name": "桃金娘", "location": [1, 5], "kills": 18 },
+    { "type": "Deploy", "name": "缄默德克萨斯", "location": [8, 4], "direction": "Left", "kills": 20, "costs": 10, "post_delay": 7500 },
+    { "type": "Retreat", "name": "缄默德克萨斯", "location": [8, 4] },
+    { "type": "Deploy", "name": "砾", "location": [1, 2], "direction": "Right", "kills": 28, "costs": 6, "post_delay": 9000 },
+    { "type": "Retreat", "name": "砾", "location": [1, 2] },
+    { "type": "Deploy", "name": "缄默德克萨斯", "location": [8, 3], "direction": "Left", "kills": 34, "costs": 10, "post_delay": 7500 },
+    { "type": "Retreat", "name": "缄默德克萨斯", "location": [8, 3] },
+    { "type": "Deploy", "name": "砾", "location": [1, 2], "direction": "Right", "kills": 42, "costs": 6, "post_delay": 9000 },
+    { "type": "Retreat", "name": "砾", "location": [1, 2] },
+    { "type": "Deploy", "name": "缄默德克萨斯", "location": [7, 4], "direction": "Left", "kills": 48, "costs": 10, "post_delay": 7500 },
+    { "type": "Retreat", "name": "缄默德克萨斯", "location": [7, 4] },
+    { "type": "Deploy", "name": "砾", "location": [1, 2], "direction": "Right", "kills": 54, "costs": 6, "post_delay": 9000 },
+    { "type": "Retreat", "name": "砾", "location": [1, 2] },
+    { "type": "Deploy", "name": "缄默德克萨斯", "location": [6, 3], "direction": "Left", "kills": 60, "costs": 10, "post_delay": 7500 },
+    { "type": "Retreat", "name": "缄默德克萨斯", "location": [6, 3] },
+    { "type": "Deploy", "name": "砾", "location": [1, 2], "direction": "Right", "kills": 65, "costs": 6, "post_delay": 9000 },
+    { "type": "Retreat", "name": "砾", "location": [1, 2] }
+  ]
+}

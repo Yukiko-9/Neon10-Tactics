@@ -1,0 +1,26 @@
+# Third-party Arknights game data cache (auto-downloaded on first run by data_loader.py)
+data/
+
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Packaging & build artifacts
+build/
+dist/
+*.egg-info/
+
+# Virtual environments & secrets
+.venv/
+venv/
+.env
+.env.*
+
+# Logs & OS metadata
+*.log
+.DS_Store
+Thumbs.db
