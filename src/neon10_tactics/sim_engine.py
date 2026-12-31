@@ -128,6 +128,8 @@ def _calc_op_attack_damage(op: ActiveOperator, en: ActiveEnemy, dps_scale: float
 def _enemy_in_range(en: ActiveEnemy, op: ActiveOperator) -> bool:
     if en.blocked_by == op.name:
         return True
+    if op.stats.is_global_skill_range and (op.permanent_active or op.skill_active_left > 0):
+        return True
     ex, ey = en.x, en.y
     for tx, ty in op.range_tiles:
         if abs(ex - tx) <= 0.55 and abs(ey - ty) <= 0.55:
@@ -175,7 +177,11 @@ def run_simulation(
     actions = list(copilot.get("actions", []))
     act_idx = 0
     act_wait_until = 0.0
+    speed_mult = 1.0
     skill_daemon = False
+
+    redeploy_ready_t: dict[str, float] = {}
+    deploy_counts: dict[str, int] = {}
 
     dp = float(stage.initial_cost + (2 if "德克萨斯" in op_usage else 0))
     dp_accum = 0.0
@@ -271,6 +277,7 @@ def run_simulation(
                 break
 
             if atype == "SpeedUp":
+                speed_mult = 2.0
                 act_idx += 1
                 last_action_progress_t = t
                 continue
@@ -291,18 +298,36 @@ def run_simulation(
             if atype == "Retreat":
                 target_name = str(act.get("name", ""))
                 loc = act.get("location", [-1, -1])
+                if req_kills > 0 and kills - req_kills >= 3:
+                    warnings.append(
+                        SimEventLog(
+                            round(t, 1),
+                            "WARN",
+                            "KILLS_DRIFT",
+                            f"Retreat {target_name} 预期 {req_kills} 杀触发，实际漂移至 {kills} 杀（被前置动作/费用/CD阻塞）",
+                        )
+                    )
                 for op in active_ops:
                     if op.alive and op.name == target_name and (op.x, op.y) == (loc[0], loc[1]):
                         op.alive = False
+                        redeploy_ready_t[op.name] = t + op.stats.respawn_time
                         for en in active_enemies:
                             if en.blocked_by == op.name:
                                 en.blocked_by = None
                         op.blocked_ids.clear()
                         dp = min(float(stage.max_cost), dp + op.stats.cost * 0.5)
-                        timeline.append(SimEventLog(round(t, 1), "INFO", "RETREAT", f"撤退 {op.name} [{op.x},{op.y}]"))
+                        timeline.append(
+                            SimEventLog(
+                                round(t, 1),
+                                "INFO",
+                                "RETREAT",
+                                f"撤退 {op.name} [{op.x},{op.y}] (CD {int(op.stats.respawn_time)}s)",
+                            )
+                        )
                         break
                 act_idx += 1
                 last_action_progress_t = t
+                act_wait_until = t + (float(act.get("post_delay", 0)) / 1000.0) * speed_mult
                 continue
             if atype == "Skill":
                 target_name = str(act.get("name", ""))
@@ -332,7 +357,7 @@ def run_simulation(
                     active_jammers.append((float(loc[0]), float(loc[1]), t + 25.0))
                     act_idx += 1
                     last_action_progress_t = t
-                    act_wait_until = t + float(act.get("post_delay", 0)) / 1000.0
+                    act_wait_until = t + (float(act.get("post_delay", 0)) / 1000.0) * speed_mult
                     timeline.append(SimEventLog(round(t, 1), "INFO", "DEPLOY", f"部署 干扰装置 [{loc[0]},{loc[1]}] (25s 压制无人机)"))
                     continue
                 if name == "桑特拉":
@@ -346,7 +371,37 @@ def run_simulation(
                 if not st:
                     act_idx += 1
                     continue
-                if dp < st.cost:
+                if t < redeploy_ready_t.get(name, 0.0):
+                    if t - last_action_progress_t > 60.0 and not skill_daemon:
+                        stalled_action = f"Deploy {name} [{loc[0]},{loc[1]}] (再部署CD中至 {redeploy_ready_t[name]:.1f}s)"
+                        warnings.append(
+                            SimEventLog(round(t, 1), "FATAL", "STALL", f"再部署CD卡轴: {stalled_action}")
+                        )
+                        act_idx = len(actions)
+                    break
+                if any(o.alive and o.name == name for o in active_ops):
+                    warnings.append(
+                        SimEventLog(
+                            round(t, 1),
+                            "WARN",
+                            "ALREADY_DEPLOYED",
+                            f"{name} 已在场，跳过重复部署 [{loc[0]},{loc[1]}]",
+                        )
+                    )
+                    act_idx += 1
+                    continue
+                tx, ty = int(loc[0]), int(loc[1])
+                if any(o.alive and (o.x, o.y) == (tx, ty) for o in active_ops):
+                    if t - last_action_progress_t > 60.0 and not skill_daemon:
+                        stalled_action = f"Deploy {name} [{tx},{ty}] (格子被占用)"
+                        warnings.append(
+                            SimEventLog(round(t, 1), "FATAL", "STALL", f"格子占用卡轴: {stalled_action}")
+                        )
+                        act_idx = len(actions)
+                    break
+                cnt = deploy_counts.get(name, 0)
+                eff_cost = round(st.cost * (1.0 if cnt == 0 else (1.5 if cnt == 1 else 2.0)))
+                if dp < eff_cost:
                     break
                 live_count = sum(1 for o in active_ops if o.alive)
                 if live_count >= stage.character_limit:
@@ -355,15 +410,25 @@ def run_simulation(
                     )
                     act_idx += 1
                     continue
-                dp -= st.cost
+                if req_kills > 0 and kills - req_kills >= 3:
+                    warnings.append(
+                        SimEventLog(
+                            round(t, 1),
+                            "WARN",
+                            "KILLS_DRIFT",
+                            f"Deploy {name} 预期 {req_kills} 杀触发，实际漂移至 {kills} 杀（被前置动作/费用/CD阻塞）",
+                        )
+                    )
+                dp -= eff_cost
+                deploy_counts[name] = cnt + 1
                 deploy_counter += 1
                 rot = rotate_range(st.range_offsets, direction)
-                rtiles = {(int(loc[0]) + dx, int(loc[1]) + dy) for dx, dy in rot}
+                rtiles = {(tx + dx, ty + dy) for dx, dy in rot}
                 op = ActiveOperator(
                     name=name,
                     stats=st,
-                    x=int(loc[0]),
-                    y=int(loc[1]),
+                    x=tx,
+                    y=ty,
                     direction=direction,
                     deploy_order=deploy_counter,
                     range_tiles=rtiles,
@@ -373,11 +438,16 @@ def run_simulation(
                 )
                 active_ops.append(op)
                 timeline.append(
-                    SimEventLog(round(t, 1), "INFO", "DEPLOY", f"部署 {name} [{op.x},{op.y}] {direction} (余费 {int(dp)})")
+                    SimEventLog(
+                        round(t, 1),
+                        "INFO",
+                        "DEPLOY",
+                        f"部署 {name} [{op.x},{op.y}] {direction} (耗费 {eff_cost}, 余费 {int(dp)})",
+                    )
                 )
                 act_idx += 1
                 last_action_progress_t = t
-                act_wait_until = t + float(act.get("post_delay", 0)) / 1000.0
+                act_wait_until = t + (float(act.get("post_delay", 0)) / 1000.0) * speed_mult
                 continue
             act_idx += 1
 
@@ -415,8 +485,17 @@ def run_simulation(
         for en in active_enemies:
             if not en.alive:
                 continue
-            if en.event.enemy.hp_recovery_per_sec > 0:
+            if en.event.enemy.hp_recovery_per_sec != 0:
                 en.hp = min(en.max_hp, en.hp + en.event.enemy.hp_recovery_per_sec * dt)
+                if en.hp <= 0:
+                    en.alive = False
+                    kills += 1
+                    if en.blocked_by:
+                        for ally in active_ops:
+                            if ally.name == en.blocked_by and en.eid in ally.blocked_ids:
+                                ally.blocked_ids.remove(en.eid)
+                        en.blocked_by = None
+                    continue
             if mephisto_alive and not en.event.enemy.is_mephisto:
                 en.hp = min(en.max_hp, en.hp + 150.0 * dt)
             if en.invincible_left > 0:
@@ -461,6 +540,18 @@ def run_simulation(
                     continue
             # Move forward along route (drones inside active jammer zone are stunned)
             if en.event.enemy.is_fly and _is_jammed(en.x, en.y):
+                continue
+            # Ground ranged enemies stop walking while any live operator is inside their attack range
+            if (
+                en.event.enemy.is_ranged
+                and not en.event.enemy.is_fly
+                and not en.event.enemy.is_faust
+                and en.event.enemy.apply_way != "NONE"
+                and any(
+                    o.alive and math.hypot(o.x - en.x, o.y - en.y) <= en.event.enemy.range_radius
+                    for o in live_ops
+                )
+            ):
                 continue
             en.travel_t += dt
             en.x, en.y = _advance_pos_along_waypoints(en.event.waypoints, en.travel_t)
@@ -547,6 +638,41 @@ def run_simulation(
                                                     if ally.name == en.blocked_by and en.eid in ally.blocked_ids:
                                                         ally.blocked_ids.remove(en.eid)
                                                 en.blocked_by = None
+                            # Texas the Omertosa S3 (剑雨): immediate 2-hit 165% Arts AoE + 2.0s stun in radius-2 diamond
+                            if op.name == "缄默德克萨斯":
+                                burst_dmg = 2.0 * op.stats.atk * op.stats.skill_atk_mult * dps_scale
+                                for en in active_enemies:
+                                    if en.alive and abs(en.x - op.x) + abs(en.y - op.y) <= 2.35:
+                                        en.hp -= _arts_dmg(burst_dmg, en.res)
+                                        en.stun_left = max(en.stun_left, 2.0)
+                                        if en.hp <= 0 and en.alive:
+                                            en.alive = False
+                                            kills += 1
+                                            if en.blocked_by:
+                                                for ally in live_ops:
+                                                    if ally.name == en.blocked_by and en.eid in ally.blocked_ids:
+                                                        ally.blocked_ids.remove(en.eid)
+                                                en.blocked_by = None
+            # Texas the Omertosa S3 periodic sword rain: 1x/sec up to 4 targets, 165% Arts + 0.2s stun
+            if op.name == "缄默德克萨斯" and op.skill_active_left > 0:
+                if int((op.skill_active_left + dt) / 1.0) != int(op.skill_active_left / 1.0):
+                    rain_targets = [
+                        en
+                        for en in active_enemies
+                        if en.alive and abs(en.x - op.x) + abs(en.y - op.y) <= 2.35
+                    ][:4]
+                    rain_dmg = op.stats.atk * op.stats.skill_atk_mult * dps_scale
+                    for en in rain_targets:
+                        en.hp -= _arts_dmg(rain_dmg, en.res)
+                        en.stun_left = max(en.stun_left, 0.2)
+                        if en.hp <= 0 and en.alive:
+                            en.alive = False
+                            kills += 1
+                            if en.blocked_by:
+                                for ally in live_ops:
+                                    if ally.name == en.blocked_by and en.eid in ally.blocked_ids:
+                                        ally.blocked_ids.remove(en.eid)
+                                en.blocked_by = None
             if op.stats.is_vanguard_dp:
                 op.dp_timer += dt
                 if op.dp_timer >= 22.0 and op.skill_usage == 0:
@@ -574,7 +700,19 @@ def run_simulation(
                     n_targets = op.stats.heal_targets if skill_on else 1
                     heal = op.stats.atk * (op.stats.skill_atk_mult if skill_on else 1.0)
                     for target in cands[:n_targets]:
-                        target.hp = min(target.stats.max_hp, target.hp + heal)
+                        eff_heal = heal
+                        if op.stats.sub_profession == "healer":
+                            if op.direction == "Right":
+                                fwd, lat = target.x - op.x, abs(target.y - op.y)
+                            elif op.direction == "Left":
+                                fwd, lat = op.x - target.x, abs(target.y - op.y)
+                            elif op.direction == "Up":
+                                fwd, lat = op.y - target.y, abs(target.x - op.x)
+                            else:
+                                fwd, lat = target.y - op.y, abs(target.x - op.x)
+                            if fwd > 2 or lat > 1:
+                                eff_heal *= 0.80
+                        target.hp = min(target.stats.max_hp, target.hp + eff_heal)
                     op.atk_cd = op.stats.base_attack_time
                 continue
 
@@ -722,6 +860,7 @@ def run_simulation(
             min_op_hp_ratio = min(min_op_hp_ratio, ratio)
             if op.hp <= 0:
                 op.alive = False
+                redeploy_ready_t[op.name] = t + op.stats.respawn_time
                 if first_death_t is None:
                     first_death_t = round(t, 1)
                 if op.stats.position == "RANGED":

@@ -96,9 +96,9 @@ OPERATOR_KITS: dict[str, dict[str, Any]] = {
         "is_vanguard_dp": True,
     },
     "缄默德克萨斯": {
-        "skill_init_sp": 0.0,
-        "skill_sp_cost": 1.0,
-        "skill_duration": 7.0,
+        "skill_init_sp": 999.0,
+        "skill_sp_cost": 999.0,
+        "skill_duration": 8.0,
         "skill_atk_mult": 1.65,
         "is_arts_attack": True,
         "auto_trigger": True,
@@ -108,6 +108,26 @@ OPERATOR_KITS: dict[str, dict[str, Any]] = {
         "skill_duration": 20.0,
         "skill_atk_mult": 1.40,
         "heal_targets": 1,
+    },
+    "安比尔": {
+        "skill_init_sp": 15.0,
+        "skill_sp_cost": 30.0,
+        "skill_duration": 30.0,
+        "skill_atk_mult": 1.50,
+        "can_hit_air": True,
+        "is_global_skill_range": True,
+    },
+    "砾": {
+        "skill_init_sp": 999.0,
+        "skill_sp_cost": 999.0,
+        "skill_duration": 10.0,
+        "auto_trigger": True,
+    },
+    "麦哲伦": {
+        "skill_sp_cost": 30.0,
+        "skill_duration": 20.0,
+        "skill_atk_mult": 1.40,
+        "can_hit_air": True,
     },
 }
 
@@ -234,6 +254,7 @@ class OperatorStats:
     skill_dp_gain: float = 0.0
     skill_hit_count: int = 1
     auto_trigger: bool = False
+    is_global_skill_range: bool = False
 
 
 def _download_json(rel_path: str, cache_dir: Path) -> dict[str, Any]:
@@ -448,7 +469,10 @@ class GameDataRepository:
         boom_mult = 2.0 if is_death_boom else 0.0
         boom_rad = 1.25 if is_death_boom else 0.0
 
-        hp_recovery_per_sec = max(0.0, _val("hpRecoveryPerSec", 0.0))
+        hp_recovery_per_sec = float(_val("hpRecoveryPerSec", 0.0))
+        for tb in talent_bb:
+            if str(tb.get("key", "")) == "periodic_damage.damage" and tb.get("value") is not None:
+                hp_recovery_per_sec -= float(tb["value"])
         is_mephisto = key == "enemy_1507_mephi"
         is_faust = key == "enemy_1508_faust"
         is_hammer = key == "enemy_1045_hammer"
@@ -626,6 +650,7 @@ class GameDataRepository:
             skill_dp_gain=float(kit.get("skill_dp_gain", 12.0 if is_vanguard_dp else 0.0)),
             skill_hit_count=int(kit.get("skill_hit_count", 1)),
             auto_trigger=bool(kit.get("auto_trigger", False)),
+            is_global_skill_range=bool(kit.get("is_global_skill_range", False)),
         )
 
 

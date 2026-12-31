@@ -1,5 +1,6 @@
 # Third-party Arknights game data cache (auto-downloaded on first run by data_loader.py)
 data/
+cache/
 
 # Python bytecode & caches
 __pycache__/

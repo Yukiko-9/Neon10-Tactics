@@ -1,0 +1,46 @@
+{
+  "minimum_required": "v6.0.0",
+  "stage_name": "main_06-05",
+  "doc": {
+    "title": "6-5 解决谁？ v5 (沙盘42/42零漏怪·蕾缪安+白金双狙超射程+缄默德克萨斯6杀起步9轮剑雨)",
+    "details": "F1_lem_first (离线沙盘42/42, 0漏怪, 238.8s前全员零阵亡, 彻底移除电弧): 德克萨斯[6,3]L开局控投掷手#0与产费; 絮雨[6,4]U免疫投掷手全覆盖中路; 末药[8,2]L免疫左投掷手双奶[5,2][6,2][5,3][6,3][7,3][8,3]; 蕾缪安[6,2]L与白金[5,2]L双狙超射程交叉火力; 棘刺[8,3]U后下吸右投掷手(9,1)仇恨保末药; 羽毛笔[7,3]L自回血二挡; 缄默德克萨斯S3剑雨6杀起步9轮定点空降[4,3]/[5,3]/[5,4]，每轮post_delay=5000ms。"
+  },
+  "opers": [
+    { "name": "德克萨斯", "skill_usage": 1 },
+    { "name": "絮雨", "skill_usage": 0 },
+    { "name": "末药", "skill_usage": 1 },
+    { "name": "蕾缪安", "skill_usage": 1 },
+    { "name": "白金", "skill_usage": 0 },
+    { "name": "棘刺", "skill_usage": 1 },
+    { "name": "羽毛笔", "skill_usage": 0 },
+    { "name": "缄默德克萨斯", "skill_usage": 0 }
+  ],
+  "actions": [
+    { "type": "SpeedUp" },
+    { "type": "Deploy", "name": "德克萨斯", "location": [6, 3], "direction": "Left" },
+    { "type": "Deploy", "name": "絮雨", "location": [6, 4], "direction": "Up" },
+    { "type": "Deploy", "name": "末药", "location": [8, 2], "direction": "Left" },
+    { "type": "Deploy", "name": "蕾缪安", "location": [6, 2], "direction": "Left" },
+    { "type": "Deploy", "name": "白金", "location": [5, 2], "direction": "Left" },
+    { "type": "Deploy", "name": "棘刺", "location": [8, 3], "direction": "Up" },
+    { "type": "Deploy", "name": "羽毛笔", "location": [7, 3], "direction": "Left" },
+    { "type": "Deploy", "name": "缄默德克萨斯", "location": [4, 3], "direction": "Up", "kills": 6, "post_delay": 5000 },
+    { "type": "Retreat", "name": "缄默德克萨斯", "location": [4, 3] },
+    { "type": "Deploy", "name": "缄默德克萨斯", "location": [4, 3], "direction": "Up", "kills": 13, "post_delay": 5000 },
+    { "type": "Retreat", "name": "缄默德克萨斯", "location": [4, 3] },
+    { "type": "Deploy", "name": "缄默德克萨斯", "location": [5, 3], "direction": "Up", "kills": 18, "post_delay": 5000 },
+    { "type": "Retreat", "name": "缄默德克萨斯", "location": [5, 3] },
+    { "type": "Deploy", "name": "缄默德克萨斯", "location": [4, 3], "direction": "Up", "kills": 22, "post_delay": 5000 },
+    { "type": "Retreat", "name": "缄默德克萨斯", "location": [4, 3] },
+    { "type": "Deploy", "name": "缄默德克萨斯", "location": [4, 3], "direction": "Up", "kills": 27, "post_delay": 5000 },
+    { "type": "Retreat", "name": "缄默德克萨斯", "location": [4, 3] },
+    { "type": "Deploy", "name": "缄默德克萨斯", "location": [4, 3], "direction": "Up", "kills": 31, "post_delay": 5000 },
+    { "type": "Retreat", "name": "缄默德克萨斯", "location": [4, 3] },
+    { "type": "Deploy", "name": "缄默德克萨斯", "location": [5, 4], "direction": "Left", "kills": 35, "post_delay": 5000 },
+    { "type": "Retreat", "name": "缄默德克萨斯", "location": [5, 4] },
+    { "type": "Deploy", "name": "缄默德克萨斯", "location": [5, 4], "direction": "Left", "kills": 38, "post_delay": 5000 },
+    { "type": "Retreat", "name": "缄默德克萨斯", "location": [5, 4] },
+    { "type": "Deploy", "name": "缄默德克萨斯", "location": [5, 3], "direction": "Up", "kills": 40 },
+    { "type": "SkillDaemon" }
+  ]
+}

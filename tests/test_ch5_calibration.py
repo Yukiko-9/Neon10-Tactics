@@ -182,6 +182,55 @@ class TestChapter5Calibration(unittest.TestCase):
         ]
         self.assertEqual(len(ballis59), 4)
 
+    def test_v04_realism_calibration(self) -> None:
+        from neon10_tactics.sim_engine import run_simulation
+
+        st = self.repo.load_stage("main_06-05")
+        # 1) Redeploy CD blocks immediate redeploy & escalates 2nd deploy cost (1.5x)
+        cop_cd = {
+            "stage_name": "main_06-05",
+            "opers": [{"name": "缄默德克萨斯", "skill_usage": 0}],
+            "actions": [
+                {"type": "Deploy", "name": "缄默德克萨斯", "location": [5, 3], "direction": "Up"},
+                {"type": "Retreat", "name": "缄默德克萨斯", "location": [5, 3]},
+                {"type": "Deploy", "name": "缄默德克萨斯", "location": [5, 3], "direction": "Up"},
+            ],
+        }
+        res_cd = run_simulation(st, cop_cd, self.box, self.repo, mode="normal", max_time=80.0)
+        dep_events = [e for e in res_cd.timeline if e.category == "DEPLOY"]
+        self.assertEqual(len(dep_events), 2)
+        self.assertGreaterEqual(dep_events[1].time - dep_events[0].time, 16.0)
+        self.assertIn("耗费 15", dep_events[1].message)
+
+        # 2) SpeedUp scales post_delay by 2.0x in game time
+        cop_spd = {
+            "stage_name": "main_06-05",
+            "opers": [
+                {"name": "德克萨斯", "skill_usage": 1},
+                {"name": "缄默德克萨斯", "skill_usage": 0},
+            ],
+            "actions": [
+                {"type": "SpeedUp"},
+                {"type": "Deploy", "name": "德克萨斯", "location": [6, 3], "direction": "Left", "post_delay": 5000},
+                {"type": "Deploy", "name": "缄默德克萨斯", "location": [5, 3], "direction": "Up"},
+            ],
+        }
+        res_spd = run_simulation(st, cop_spd, self.box, self.repo, mode="normal", max_time=60.0)
+        deps_spd = [e for e in res_spd.timeline if e.category == "DEPLOY"]
+        self.assertEqual(len(deps_spd), 2)
+        self.assertGreaterEqual(deps_spd[1].time - deps_spd[0].time, 9.8)
+
+        # 3) Therapist medic far-tile trait & global sniper range flag
+        wh = self.repo.get_operator_stats("絮雨", self.box.get("絮雨"))
+        self.assertEqual(wh.sub_profession, "healer")
+        amb = self.repo.get_operator_stats("安比尔", self.box.get("安比尔"))
+        self.assertTrue(amb.is_global_skill_range)
+
+        # 4) Verify KILLS_DRIFT triggers on real 6-5v5 copilot (6-kill drop blocked behind 22-cost La Pluma)
+        cop_v5 = json.loads((ROOT / "copilots" / "6-5_tactics_v5.json").read_text(encoding="utf-8"))
+        res_drift = run_simulation(st, cop_v5, self.box, self.repo, mode="normal", max_time=300.0)
+        self.assertTrue(any(w.category == "KILLS_DRIFT" for w in res_drift.warnings))
+
 
 if __name__ == "__main__":
     unittest.main()
