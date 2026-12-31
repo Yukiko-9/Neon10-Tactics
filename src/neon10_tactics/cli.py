@@ -5,10 +5,12 @@ import json
 from collections import Counter
 from pathlib import Path
 
-from .tactics_optimizer import optimize_stage
 from .data_loader import GameDataRepository, load_box_profile
+from .dual_optimizer import dual_optimize_stage
+from .external_verifier import ExternalVerifier, resolve_bridge_dir
 from .path_timeline import flatten_spawn_events, get_frost_aura_zones
 from .risk_analyzer import analyze_copilot
+from .tactics_optimizer import optimize_stage
 
 
 def inspect_stage(stage_name: str, repo: GameDataRepository) -> str:
@@ -65,8 +67,14 @@ def main() -> int:
     p.add_argument("--inspect-stage", default="", help="Stage name like main_05-08")
     p.add_argument("--optimize-stage", default="", help="Auto-search optimal copilot for stage like main_05-07")
     p.add_argument("--candidates", type=int, default=180, help="Candidate count for --optimize-stage")
+    p.add_argument("--rounds", type=int, default=5, help="Evolution rounds for dual-engine optimizer")
+    p.add_argument("--workers", type=int, default=0, help="Parallel Node verifier workers (0 = auto)")
     p.add_argument("--seed", type=int, default=10, help="RNG seed for --optimize-stage")
     p.add_argument("--seed-copilot", default="", help="Optional seed copilot JSON for local mutation")
+    p.add_argument("--fixed-squad", action="store_true", help="Restrict optimizer to operators in seed copilot")
+    p.add_argument("--aue-bridge", default="", help="Optional external 30fps verifier bridge directory (or NEON10_AUE_BRIDGE)")
+    p.add_argument("--robust", action="store_true", help="Run 5-profile hard perturbation robustness gate")
+    p.add_argument("--strict", action="store_true", help="Include extra -2_kill_drift perturbation gate (6 profiles)")
     p.add_argument("--out-json", default="", help="Output path for optimal MaaCore v6.0.0 copilot JSON")
     p.add_argument("--stage", default="", help="Stage name for copilot check")
     p.add_argument("--copilot", default="", help="Path to MAA Copilot JSON")
@@ -75,6 +83,12 @@ def main() -> int:
     args = p.parse_args()
 
     repo = GameDataRepository()
+    bridge_dir = resolve_bridge_dir(args.aue_bridge)
+    if (args.robust or args.strict) and bridge_dir is None:
+        p.error("--robust / --strict require --aue-bridge (or NEON10_AUE_BRIDGE env var)")
+        return 2
+    exit_code = 0
+
     if args.inspect_stage:
         md = inspect_stage(args.inspect_stage, repo)
     elif args.optimize_stage and args.box:
@@ -82,14 +96,35 @@ def main() -> int:
         seed_cop = None
         if args.seed_copilot:
             seed_cop = json.loads(Path(args.seed_copilot).read_text(encoding="utf-8"))
-        best, _top5, md = optimize_stage(
-            args.optimize_stage,
-            box,
-            repo,
-            num_candidates=args.candidates,
-            seed=args.seed,
-            seed_copilot=seed_cop,
-        )
+
+        if bridge_dir is not None:
+            verifier = ExternalVerifier(bridge_dir, box_path=args.box)
+            best, _top5, md = dual_optimize_stage(
+                args.optimize_stage,
+                box,
+                repo,
+                verifier,
+                num_candidates=args.candidates,
+                rounds=args.rounds,
+                seed=args.seed,
+                seed_copilot=seed_cop,
+                fixed_squad=args.fixed_squad,
+                strict=args.strict,
+                workers=(args.workers if args.workers > 0 else None),
+            )
+            print(f"ROBUSTNESS_SCORE={best.robustness_passed}/{best.robustness_total}")
+            if (args.robust or args.strict) and best.robust and not best.robust.all_passed:
+                exit_code = 1
+        else:
+            best, _top5, md = optimize_stage(
+                args.optimize_stage,
+                box,
+                repo,
+                num_candidates=args.candidates,
+                seed=args.seed,
+                seed_copilot=seed_cop,
+            )
+
         if args.out_json:
             oj = Path(args.out_json)
             oj.parent.mkdir(parents=True, exist_ok=True)
@@ -100,6 +135,23 @@ def main() -> int:
         box = load_box_profile(args.box)
         report = analyze_copilot(args.stage, copilot, box, repo)
         md = report.to_markdown()
+        if bridge_dir is not None:
+            verifier = ExternalVerifier(bridge_dir, box_path=args.box)
+            if args.robust or args.strict:
+                rob = verifier.verify_robust(args.stage, args.copilot, strict=args.strict)
+                md = md + "\n" + rob.to_markdown()
+                print(f"ROBUSTNESS_SCORE={rob.passed_count}/{rob.total_count}")
+                if not rob.all_passed:
+                    exit_code = 1
+            else:
+                out = verifier.verify_single(args.stage, args.copilot)
+                md = md + (
+                    f"\n## 3. 外部 30fps 确定性引擎验收\n\n"
+                    f"- 结果：`{out.result}` · 蓝门血量：`{out.life_cur}/{out.life_max}` · "
+                    f"击杀：`{out.kills}/{out.total_enemies}` · 阵亡：`{len(out.deaths)}`\n"
+                )
+                if not out.passed:
+                    exit_code = 1
     else:
         p.error("Provide --inspect-stage OR (--optimize-stage, --box) OR (--stage, --copilot, --box)")
         return 2
@@ -110,7 +162,7 @@ def main() -> int:
         out_p.write_text(md, encoding="utf-8")
         print(f"WROTE_REPORT={args.out_md}")
     print(md)
-    return 0
+    return exit_code
 
 
 if __name__ == "__main__":

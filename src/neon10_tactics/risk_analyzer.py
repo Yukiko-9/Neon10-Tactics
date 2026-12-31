@@ -87,6 +87,34 @@ def run_static_checks(
                 )
             )
 
+    # 1b) Check story fixed-squad lock (e.g., main_06-06)
+    opts = stage.raw.get("options") or {}
+    predef_cards = (stage.raw.get("predefines") or {}).get("characterCards") or []
+    if opts.get("isTrainingLevel") and not opts.get("isPredefinedCardsSelectable") and predef_cards:
+        repo.ensure_tables()
+        char_table = repo._char_table or {}
+        allowed_names: set[str] = set()
+        for card in predef_cards:
+            ck = (card.get("inst") or {}).get("characterKey")
+            if ck and ck in char_table:
+                allowed_names.add(str(char_table[ck].get("name", ck)))
+        tokens = {"干扰装置", "桑特拉", "机械辅助装置"}
+        used_names = {str(op.get("name", "")) for op in copilot.get("opers", []) if op.get("name")}
+        used_names |= {
+            str(act.get("name", ""))
+            for act in copilot.get("actions", [])
+            if str(act.get("type", "")) == "Deploy" and act.get("name")
+        }
+        bad_names = sorted(n for n in used_names if n not in allowed_names and n not in tokens)
+        if bad_names:
+            findings.append(
+                StaticFinding(
+                    "ERROR",
+                    "FIXED_SQUAD_MISMATCH",
+                    f"本关为剧情固定编队关卡（isTrainingLevel=True, isPredefinedCardsSelectable=False），作业中包含非预设干员：{', '.join(bad_names)}；仅允许使用剧情预设干员。",
+                )
+            )
+
     # 2) Track deployed tiles, medic coverage, deploy limit, 40-DP jammer trap, Frost aura, unhealable
     deploys: list[tuple[str, int, int, str, int, set[tuple[int, int]]]] = []
     seen_skill_daemon = False

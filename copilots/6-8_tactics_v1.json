@@ -1,0 +1,151 @@
+{
+  "minimum_required": "v6.0.0",
+  "stage_name": "main_06-08",
+  "doc": {
+    "title": "main_06-08 Neon10-Tactics v0.5 (6/6 Robust)",
+    "details": "Dual-Engine 30fps verified: 6/6 perturbation profiles PASS, total deaths across profiles=0."
+  },
+  "opers": [
+    {
+      "name": "桃金娘",
+      "skill_usage": 1
+    },
+    {
+      "name": "德克萨斯",
+      "skill_usage": 1
+    },
+    {
+      "name": "棘刺",
+      "skill_usage": 1
+    },
+    {
+      "name": "末药",
+      "skill_usage": 1
+    },
+    {
+      "name": "絮雨",
+      "skill_usage": 1
+    },
+    {
+      "name": "蕾缪安",
+      "skill_usage": 1
+    },
+    {
+      "name": "安比尔",
+      "skill_usage": 1
+    },
+    {
+      "name": "电弧",
+      "skill_usage": 1
+    },
+    {
+      "name": "白金",
+      "skill_usage": 1
+    },
+    {
+      "name": "羽毛笔",
+      "skill_usage": 1
+    },
+    {
+      "name": "缄默德克萨斯",
+      "skill_usage": 0
+    }
+  ],
+  "actions": [
+    {
+      "type": "SpeedUp"
+    },
+    {
+      "type": "Deploy",
+      "name": "桃金娘",
+      "location": [
+        2,
+        4
+      ],
+      "direction": "Left"
+    },
+    {
+      "type": "Deploy",
+      "name": "德克萨斯",
+      "location": [
+        6,
+        2
+      ],
+      "direction": "Right"
+    },
+    {
+      "type": "Deploy",
+      "name": "羽毛笔",
+      "location": [
+        7,
+        6
+      ],
+      "direction": "Left"
+    },
+    {
+      "type": "Deploy",
+      "name": "安比尔",
+      "location": [
+        7,
+        5
+      ],
+      "direction": "Down"
+    },
+    {
+      "type": "Deploy",
+      "name": "絮雨",
+      "location": [
+        7,
+        4
+      ],
+      "direction": "Left"
+    },
+    {
+      "type": "Deploy",
+      "name": "棘刺",
+      "location": [
+        7,
+        3
+      ],
+      "direction": "Left"
+    },
+    {
+      "type": "Deploy",
+      "name": "白金",
+      "location": [
+        7,
+        1
+      ],
+      "direction": "Left"
+    },
+    {
+      "type": "Retreat",
+      "name": "桃金娘",
+      "location": [
+        2,
+        4
+      ]
+    },
+    {
+      "type": "Deploy",
+      "name": "蕾缪安",
+      "location": [
+        5,
+        3
+      ],
+      "direction": "Left"
+    },
+    {
+      "type": "Deploy",
+      "name": "末药",
+      "location": [
+        7,
+        2
+      ],
+      "direction": "Up"
+    },
+    {
+      "type": "SkillDaemon"
+    }
+  ]
+}
