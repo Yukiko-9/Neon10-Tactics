@@ -39,13 +39,8 @@ def _tap(x: int, y: int) -> None:
 
 
 def _capture_and_ocr() -> list[dict[str, Any]]:
-    subprocess.run(
-        ["python", "-X", "utf8", FAST_CAP, "--out", TMP_FRAME, "--quality", "80"],
-        capture_output=True,
-        check=False,
-    )
     proc = subprocess.run(
-        ["python", "-X", "utf8", MAAFW_EYE, TMP_FRAME],
+        ["python", "-X", "utf8", MAAFW_EYE],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -53,7 +48,6 @@ def _capture_and_ocr() -> list[dict[str, Any]]:
         check=False,
     )
     out = proc.stdout or ""
-    # Parse the first valid JSON object/array line (skipping nemu_connect noise)
     for line in reversed(out.splitlines()):
         s = line.strip()
         if s.startswith("JSON:"):
@@ -64,7 +58,7 @@ def _capture_and_ocr() -> list[dict[str, Any]]:
                 if isinstance(data, list):
                     return data
                 if isinstance(data, dict):
-                    for key in ("items", "results", "ocr", "tokens"):
+                    for key in ("texts", "items", "results", "ocr", "tokens"):
                         if isinstance(data.get(key), list):
                             return data[key]
                     return [data]
@@ -74,10 +68,13 @@ def _capture_and_ocr() -> list[dict[str, Any]]:
 
 
 def _item_text(it: dict[str, Any]) -> str:
-    return str(it.get("text") or it.get("label") or "")
+    return str(it.get("t") or it.get("text") or it.get("label") or "")
 
 
 def _item_center(it: dict[str, Any]) -> tuple[int, int] | None:
+    c = it.get("c")
+    if isinstance(c, (list, tuple)) and len(c) == 2:
+        return (int(c[0]), int(c[1]))
     if "cx" in it and "cy" in it:
         return (int(it["cx"]), int(it["cy"]))
     box = it.get("box") or it.get("rect")
